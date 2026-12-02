@@ -37,6 +37,74 @@ local function mason_installing()
 		:totable()
 end
 
+local MASON_ATTEMPTS = 2
+local MASON_REFRESH_TIMEOUT_MS = 2 * 60 * 1000
+
+local function mason_wanted_names()
+	local plugin = require("lazy.core.config").plugins["mason.nvim"]
+	local opts = plugin and require("lazy.core.plugin").values(plugin, "opts", false) or {}
+	return vim.fn.uniq(vim.fn.sort(vim.deepcopy(opts.ensure_installed or {})))
+end
+
+-- Packages that utils/mason.lua would install: known to the registry, buildable here, toolchain present.
+local function mason_expected(registry)
+	local missing_toolchain = require("universenvim.utils.mason").mason.missing_toolchain
+	return vim.iter(mason_wanted_names())
+		:filter(function(name)
+			if not registry.has_package(name) then
+				log(("mason: %s is not in the registry, skipped"):format(name))
+				return false
+			end
+			local pkg = registry.get_package(name)
+			return pkg:is_installable() and not missing_toolchain(pkg)
+		end)
+		:totable()
+end
+
+local function mason_tracker()
+	local registry = require("mason-registry")
+	local failed, attempts = {}, {}
+	registry:on("package:install:failed", function(pkg, err)
+		failed[pkg.name] = tostring(err)
+		log(("mason: install of %s failed: %s"):format(pkg.name, failed[pkg.name]))
+	end)
+	local refreshed = false
+	registry.refresh(function()
+		refreshed = true
+	end)
+	if not vim.wait(MASON_REFRESH_TIMEOUT_MS, function()
+		return refreshed
+	end, 200) then
+		error("mason registry did not refresh within " .. MASON_REFRESH_TIMEOUT_MS / 1000 .. "s")
+	end
+	local expected = mason_expected(registry)
+	log(("mason: waiting for %d ensure_installed tools: %s"):format(#expected, table.concat(expected, ",")))
+
+	-- One sweep: queue what nothing queued, retry what failed. Returns tools still pending and tools given up on.
+	local function sweep()
+		local pending, gave_up = {}, {}
+		for _, name in ipairs(expected) do
+			local pkg = registry.get_package(name)
+			if pkg:is_installed() then
+				goto continue
+			elseif pkg:is_installing() then
+				pending[#pending + 1] = name
+			elseif (attempts[name] or 0) >= MASON_ATTEMPTS then
+				gave_up[#gave_up + 1] = ("%s: %s"):format(name, failed[name] or "never installed")
+			else
+				attempts[name] = (attempts[name] or 0) + 1
+				failed[name] = nil
+				log(("mason: queueing %s (attempt %d)"):format(name, attempts[name]))
+				pkg:install()
+				pending[#pending + 1] = name
+			end
+			::continue::
+		end
+		return pending, gave_up
+	end
+	return sweep
+end
+
 local function parser_count()
 	local ok, ts = pcall(require, "nvim-treesitter")
 	return ok and #ts.get_installed() or 0
@@ -67,12 +135,32 @@ local function wait_idle(timeout_ms)
 	return false
 end
 
+local function wait_mason_tools(sweep, timeout_ms)
+	local deadline = vim.uv.now() + timeout_ms
+	while vim.uv.now() < deadline do
+		local pending, gave_up = sweep()
+		log(("mason tools pending=%d [%s] gave up=%d"):format(#pending, table.concat(pending, ","), #gave_up))
+		if #pending == 0 then
+			return gave_up
+		end
+		vim.wait(POLL_MS)
+	end
+	error("mason tools still installing after " .. timeout_ms / 1000 .. "s: " .. table.concat(sweep(), ","))
+end
+
 local function install_phase()
 	load_all_plugins()
+	local sweep = mason_tracker()
 	open_samples()
+	local gave_up = wait_mason_tools(sweep, INSTALL_TIMEOUT_MS)
 	log("idle=" .. tostring(wait_idle(INSTALL_TIMEOUT_MS)))
 	open_samples()
 	log("idle(second pass)=" .. tostring(wait_idle(INSTALL_TIMEOUT_MS)))
+	gave_up = wait_mason_tools(sweep, INSTALL_TIMEOUT_MS)
+	if #gave_up > 0 then
+		write("mason-failures.txt", gave_up)
+		error("mason tools failed to install: " .. table.concat(gave_up, "; "))
+	end
 
 	local installed = require("mason-registry").get_installed_package_names()
 	table.sort(installed)
