@@ -128,4 +128,12 @@ if not ok then
 	write("error-" .. phase .. ".txt", tostring(err))
 	vim.cmd("cquit 1")
 end
+for _, client in ipairs(vim.lsp.get_clients()) do
+	client:stop(true)
+end
+for _, chan in ipairs(vim.api.nvim_list_chans()) do
+	if chan.stream == "job" then
+		pcall(vim.fn.jobstop, chan.id)
+	end
+end
 vim.cmd("qa!")
