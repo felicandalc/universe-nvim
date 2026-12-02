@@ -122,8 +122,20 @@ jobs:
         env:
           HEALTH_PHASE: report
         run: |
-          nvim --headless -c "luafile .github/health/run.lua" 2>&1 | Tee-Object -FilePath "$env:OUT_DIR/report-phase.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # nvim has finished writing checkhealth.txt but can then fail to exit on Windows while a
+          # child process keeps the Tee-Object pipe open. Redirect to files and bound the wait.
+          $log = "$env:OUT_DIR/report-phase.log"
+          $p = Start-Process nvim -ArgumentList '--headless', '-c', '"luafile .github/health/run.lua"' -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+          $null = $p.Handle
+          $exited = $p.WaitForExit(300000)
+          if (-not $exited) {
+            Write-Host "::warning::nvim did not exit within 5 minutes after the report phase; killing it"
+            $p.Kill($true)
+            $p.WaitForExit()
+          }
+          Get-Content $log, "$log.err" -ErrorAction SilentlyContinue
+          if (-not (Test-Path "$env:OUT_DIR/checkhealth.txt")) { throw "report phase produced no checkhealth.txt" }
+          if ($exited -and $p.ExitCode -ne 0) { exit $p.ExitCode }
 
       - name: Check warnings against the allowlist
         run: |
