@@ -114,8 +114,21 @@ jobs:
         env:
           HEALTH_PHASE: install
         run: |
-          nvim --headless -c "luafile .github/health/run.lua" 2>&1 | Tee-Object -FilePath "$env:OUT_DIR/install-phase.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Same exit hang as the report step (a child process keeps the Tee-Object pipe open after
+          # nvim has finished); redirect to files and bound the wait.
+          $log = "$env:OUT_DIR/install-phase.log"
+          $p = Start-Process nvim -ArgumentList '--headless', '-c', '"luafile .github/health/run.lua"' -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+          $null = $p.Handle
+          $exited = $p.WaitForExit(2400000)
+          if (-not $exited) {
+            Write-Host "::warning::nvim did not exit within 40 minutes in the install phase; killing it"
+            $p.Kill($true)
+            $p.WaitForExit()
+          }
+          Get-Content $log, "$log.err" -ErrorAction SilentlyContinue
+          if (Test-Path "$env:OUT_DIR/error-install.txt") { throw "install phase failed: $(Get-Content "$env:OUT_DIR/error-install.txt" -Raw)" }
+          if (-not (Select-String -Path $log -Pattern 'idle\(second pass\)=' -Quiet)) { throw "install phase never finished" }
+          if ($exited -and $p.ExitCode -ne 0) { exit $p.ExitCode }
 
       - name: Run :checkhealth
         timeout-minutes: 15
@@ -149,6 +162,7 @@ jobs:
         run: |
           $data = if ($IsWindows) { Join-Path $env:LOCALAPPDATA 'nvim-data' } else { Join-Path $HOME '.local/share/nvim' }
           Copy-Item (Join-Path $data 'mason.log') $env:OUT_DIR -ErrorAction SilentlyContinue
+          if (-not $IsWindows) { Copy-Item (Join-Path $HOME '.local/state/nvim/mason.log') $env:OUT_DIR -ErrorAction SilentlyContinue }
 
       - uses: actions/upload-artifact@v4
         if: always()
