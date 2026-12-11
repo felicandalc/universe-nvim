@@ -23,3 +23,17 @@
 
 # cmp.lua builds jsregexp only outside Windows on purpose; LSP snippet transformations are unavailable there.
 ^luasnip | WARNING For Variable/Placeholder%-transformations, luasnip requires
+
+# Neovim 0.13 deprecations raised by third-party plugins (2026-12-11). Removal is only in Nvim 0.15, and the
+# older plugin versions use the same APIs, so pinning lazy-lock.json does not help. Drop these once upstream moves.
+# plenary.nvim lua/plenary/log.lua (loaded by telescope) calls vim.F.if_nil.
+^vim.deprecated | WARNING vim.F.if_nil is deprecated
+# lazydev.nvim lua/lazydev/workspace.lua and lsp.lua call vim.uri_from_bufnr / vim.uri_to_fname.
+^vim.deprecated | WARNING vim.uri_from_bufnr is deprecated
+^vim.deprecated | WARNING vim.uri_to_fname is deprecated
+
+# Headless runner has no terminal, so no graphics protocol can be detected.
+^vim.health | ERROR Graphics protocol: not supported by this terminal
+
+# Windows runners ship Win32-OpenSSH without ControlMaster. Only :connect ssh:// is affected, which CI never uses.
+^vim.health | WARNING Win32%-OpenSSH lacks ControlMaster

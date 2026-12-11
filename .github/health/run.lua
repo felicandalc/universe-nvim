@@ -63,7 +63,7 @@ end
 
 local function mason_tracker()
 	local registry = require("mason-registry")
-	local failed, attempts = {}, {}
+	local failed, attempts, relinked = {}, {}, {}
 	registry:on("package:install:failed", function(pkg, err)
 		failed[pkg.name] = tostring(err)
 		log(("mason: install of %s failed: %s"):format(pkg.name, failed[pkg.name]))
@@ -92,6 +92,16 @@ local function mason_tracker()
 			elseif (attempts[name] or 0) >= MASON_ATTEMPTS then
 				gave_up[#gave_up + 1] = ("%s: %s"):format(name, failed[name] or "never installed")
 			else
+				if (failed[name] or ""):find("already linked", 1, true) and not relinked[name] then
+					relinked[name] = true
+					attempts[name] = math.max((attempts[name] or 1) - 1, 0)
+					log(("mason: %s hit a stale bin link (installed=%s); uninstalling it before one more attempt"):format(
+						name,
+						tostring(pkg:is_installed())
+					))
+					pcall(pkg.uninstall, pkg, { bypass_prompts = true })
+					vim.wait(2000)
+				end
 				attempts[name] = (attempts[name] or 0) + 1
 				failed[name] = nil
 				log(("mason: queueing %s (attempt %d)"):format(name, attempts[name]))
