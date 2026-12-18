@@ -95,17 +95,12 @@ local function mason_tracker()
 				if (failed[name] or ""):find("already linked", 1, true) and not relinked[name] then
 					relinked[name] = true
 					attempts[name] = math.max((attempts[name] or 1) - 1, 0)
-					log(("mason: %s hit a stale bin link (installed=%s); uninstalling it before one more attempt"):format(
-						name,
-						tostring(pkg:is_installed())
-					))
-					pcall(pkg.uninstall, pkg, { bypass_prompts = true })
-					vim.wait(2000)
+					log(("mason: %s hit a stale bin link; forcing the next attempts to replace it"):format(name))
 				end
 				attempts[name] = (attempts[name] or 0) + 1
 				failed[name] = nil
 				log(("mason: queueing %s (attempt %d)"):format(name, attempts[name]))
-				pkg:install()
+				pkg:install({ force = relinked[name] })
 				pending[#pending + 1] = name
 			end
 			::continue::
